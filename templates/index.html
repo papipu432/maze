@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Dungeon Explorer: Non-Euclidean Edition</title>
+    <style>
+        :root { --bg: #111; --fg: #0f0; --wall: #444; --torch: #fa0; }
+        body { background: var(--bg); color: var(--fg); font-family: 'Courier New', monospace; margin: 0; overflow: hidden; display: flex; height: 100vh; }
+        
+        /* CRT Effect */
+        .crt::before {
+            content: " "; display: block; position: absolute; top: 0; left: 0; bottom: 0; right: 0;
+            background: linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.25) 50%), linear-gradient(90deg, rgba(255, 0, 0, 0.06), rgba(0, 255, 0, 0.02), rgba(0, 0, 255, 0.06));
+            z-index: 10; background-size: 100% 2px, 3px 100%; pointer-events: none;
+        }
+        .scanline { width: 100%; height: 10px; background: rgba(255,255,255,0.05); position: absolute; z-index: 11; animation: scan 6s linear infinite; pointer-events: none; }
+        @keyframes scan { 0% { top: -10%; } 100% { top: 110%; } }
+
+        #game-container { display: flex; flex-direction: column; align-items: center; justify-content: center; width: 70%; position: relative; }
+        #ui-panel { width: 30%; padding: 20px; border-left: 2px solid #333; display: flex; flex-direction: column; gap: 15px; background: #0a0a0a; }
+        
+        canvas { border: 2px solid #333; background: #000; image-rendering: pixelated; }
+        
+        .stat-box { border: 1px solid #333; padding: 10px; background: #1a1a1a; }
+        .bar-container { width: 100%; height: 10px; background: #333; margin-top: 5px; }
+        .bar-fill { height: 100%; transition: width 0.3s; }
+        #hp-bar { background: #d33; }
+        #torch-bar { background: #fa0; }
+        
+        button { background: #333; color: #fff; border: 1px solid #555; padding: 8px; cursor: pointer; font-family: inherit; }
+        button:hover { background: #555; }
+        
+        #log { height: 150px; overflow-y: auto; font-size: 12px; border: 1px solid #333; padding: 5px; background: #000; }
+        .log-msg { margin-bottom: 2px; }
+        
+        #minimap { width: 150px; height: 150px; background: #000; border: 1px solid #333; }
+        
+        .hidden { display: none; }
+        #start-screen { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.9); z-index: 20; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+        input { background: #222; border: 1px solid #555; color: #fff; padding: 5px; font-family: inherit; }
+    </style>
+</head>
+<body class="crt">
+    <div class="scanline"></div>
+    
+    <div id="start-screen">
+        <h1 style="color:#fa0; text-shadow: 0 0 10px #f50;">DUNGEON EXPLORER</h1>
+        <p>Non-Euclidean Edition</p>
+        <input type="text" id="seed-input" placeholder="Enter Seed (optional)">
+        <br>
+        <button onclick="startGame()">NEW GAME</button>
+        <button onclick="loadSavedGame()" style="margin-top:10px;">LOAD GAME</button>
+    </div>
+
+    <div id="game-container">
+        <canvas id="gameCanvas" width="600" height="450"></canvas>
+    </div>
+
+    <div id="ui-panel">
+        <div class="stat-box">
+            <div>HP: <span id="hp-val">100</span></div>
+            <div class="bar-container"><div id="hp-bar" class="bar-fill" style="width: 100%;"></div></div>
+        </div>
+        <div class="stat-box">
+            <div>Torch: <span id="torch-val">100%</span></div>
+            <div class="bar-container"><div id="torch-bar" class="bar-fill" style="width: 100%;"></div></div>
+        </div>
+        <div class="stat-box">
+            <div>Score: <span id="score-val">0</span></div>
+            <div>Floor: <span id="floor-val">1</span></div>
+            <div>Turns: <span id="turns-val">0</span></div>
+        </div>
+        
+        <div class="stat-box">
+            <strong>Inventory:</strong>
+            <ul id="inventory-list" style="padding-left: 20px; font-size: 12px;"></ul>
+        </div>
+
+        <div class="stat-box">
+            <strong>Quests:</strong>
+            <ul id="quest-list" style="padding-left: 20px; font-size: 12px;"></ul>
+        </div>
+
+        <canvas id="minimap"></canvas>
+
+        <div id="log"></div>
+        
+        <div style="display:flex; gap:5px; margin-top:auto;">
+            <button onclick="saveGame()">SAVE</button>
+            <button onclick="location.reload()">QUIT</button>
+        </div>
+    </div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const minimapCanvas = document.getElementById('minimap');
+const mmCtx = minimapCanvas.getContext('2d');
+
+let gameState = null;
+let sessionId = null;
+const TILE_SIZE = 30;
+
+async function startGame() {
+    const seed = document.getElementById('seed-input').value;
+    const res = await fetch('/api/new_game', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({seed: seed || null})
+    });
+    const data = await res.json();
+    sessionId = data.session_id;
+    gameState = data.state || {}; // Initial state might be empty until first move/render
+    document.getElementById('start-screen').classList.add('hidden');
+    render();
+}
+
+async function loadSavedGame() {
+    // Simplified: loads latest save for demo
+    // In real app, list saves first
+    alert("Loading latest save... (Demo: Start new game to generate DB entry first)");
+}
+
+async function move(dir) {
+    if (!sessionId) return;
+    const res = await fetch('/api/move', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({session_id: sessionId, direction: dir})
+    });
+    const data = await res.json();
+    if (data.state) {
+        gameState = data.state;
+        if (data.message) log(data.message);
+        render();
+    }
+}
+
+function log(msg) {
+    const logEl = document.getElementById('log');
+    const div = document.createElement('div');
+    div.className = 'log-msg';
+    div.textContent = `> ${msg}`;
+    logEl.prepend(div);
+}
+
+function render() {
+    if (!gameState || !gameState.maze) return;
+    
+    // Update UI
+    const p = gameState.player;
+    document.getElementById('hp-val').textContent = p.hp;
+    document.getElementById('hp-bar').style.width = `${(p.hp/p.max_hp)*100}%`;
+    document.getElementById('torch-val').textContent = Math.floor(p.torch_fuel) + '%';
+    document.getElementById('torch-bar').style.width = `${p.torch_fuel}%`;
+    document.getElementById('score-val').textContent = p.score;
+    document.getElementById('floor-val').textContent = p.floor + 1;
+    document.getElementById('turns-val').textContent = p.turns;
+    
+    // Inventory
+    const invList = document.getElementById('inventory-list');
+    invList.innerHTML = '';
+    p.inventory.forEach(item => {
+        const li = document.createElement('li');
+        li.textContent = item;
+        invList.appendChild(li);
+    });
+
+    // Quests
+    const qList = document.getElementById('quest-list');
+    qList.innerHTML = '';
+    p.quests.forEach(q => {
+        const li = document.createElement('li');
+        li.textContent = `${q.completed ? '[DONE]' : '[ ]'} ${q.target} (${q.count})`;
+        li.style.color = q.completed ? '#0f0' : '#fff';
+        qList.appendChild(li);
+    });
+
+    // Messages
+    if (gameState.messages) {
+        gameState.messages.forEach(m => log(m));
+        gameState.messages = []; // Clear after logging
+    }
+
+    // Draw Map
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    
+    const floorData = gameState.maze.floors[p.floor];
+    const grid = floorData.grid;
+    
+    // Camera follow player
+    const camX = p.x * TILE_SIZE - canvas.width/2;
+    const camY = p.y * TILE_SIZE - canvas.height/2;
+    
+    ctx.save();
+    ctx.translate(-camX, -camY);
+
+    // Draw visible tiles only (Fog of War)
+    const viewDist = 8;
+    
+    for (let y = 0; y < floorData.height; y++) {
+        for (let x = 0; x < floorData.width; x++) {
+            const dist = Math.sqrt((x-p.x)**2 + (y-p.y)**2);
+            if (dist > viewDist) continue; // Fog
+            
+            const tile = grid[y][x];
+            const px = x * TILE_SIZE;
+            const py = y * TILE_SIZE;
+            
+            // Base floor
+            ctx.fillStyle = '#222';
+            ctx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
+            
+            // Walls
+            if (tile === '#') {
+                ctx.fillStyle = '#555';
+                ctx.fillRect(px+2, py+2, TILE_SIZE-4, TILE_SIZE-4);
+            } 
+            // Floor items
+            else if (tile === '$') { ctx.fillStyle = '#ffd700'; ctx.beginPath(); ctx.arc(px+15, py+15, 5, 0, Math.PI*2); ctx.fill(); }
+            else if (tile === 'K') { ctx.fillStyle = '#0ff'; ctx.fillRect(px+10, py+10, 10, 10); }
+            else if (tile === 'P') { ctx.fillStyle = '#a0f'; ctx.beginPath(); ctx.arc(px+15, py+15, 12, 0, Math.PI*2); ctx.stroke(); }
+            else if (tile === 'E') { ctx.fillStyle = '#0f0'; ctx.fillRect(px+5, py+5, 20, 20); }
+            else if (tile.startsWith('D')) { 
+                ctx.fillStyle = tile[1] === 'R' ? '#d00' : '#00d'; 
+                ctx.fillRect(px, py+5, TILE_SIZE, 20); 
+            }
+            else if (tile === '^') { ctx.fillStyle = '#aaa'; ctx.beginPath(); ctx.moveTo(px+15, py+5); ctx.lineTo(px+25, py+25); ctx.lineTo(px+5, py+25); ctx.fill(); }
+            
+            // Lighting overlay
+            if (dist > p.torch_fuel / 10) {
+                ctx.fillStyle = `rgba(0,0,0,${0.7 * (dist/viewDist)})`;
+                ctx.fillRect(px, py, TILE_SIZE, TILE_SIZE);
+            }
+        }
+    }
+    
+    // Draw Entities
+    gameState.entities.forEach(ent => {
+        if (ent.floor !== p.floor) return;
+        const dist = Math.sqrt((ent.x-p.x)**2 + (ent.y-p.y)**2);
+        if (dist > viewDist) return;
+        
+        let color = '#f00';
+        if (ent.type === 'SLIME') color = '#0f0';
+        if (ent.type === 'GHOST') color = '#aaa';
+        
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.arc(ent.x*TILE_SIZE+15, ent.y*TILE_SIZE+15, 10, 0, Math.PI*2);
+        ctx.fill();
+    });
+
+    // Draw Player
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.arc(p.x*TILE_SIZE+15, p.y*TILE_SIZE+15, 12, 0, Math.PI*2);
+    ctx.fill();
+    ctx.strokeStyle = '#fa0';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    ctx.restore();
+    
+    // Minimap
+    drawMinimap(floorData, p);
+}
+
+function drawMinimap(floorData, player) {
+    mmCtx.fillStyle = '#000';
+    mmCtx.fillRect(0, 0, minimapCanvas.width, minimapCanvas.height);
+    const scale = 5;
+    const offsetX = (minimapCanvas.width - floorData.width*scale)/2;
+    const offsetY = (minimapCanvas.height - floorData.height*scale)/2;
+    
+    for (let y=0; y<floorData.height; y++) {
+        for (let x=0; x<floorData.width; x++) {
+            if (floorData.grid[y][x] !== '#') {
+                mmCtx.fillStyle = '#333';
+                mmCtx.fillRect(offsetX + x*scale, offsetY + y*scale, scale, scale);
+            }
+        }
+    }
+    mmCtx.fillStyle = '#0f0';
+    mmCtx.fillRect(offsetX + player.x*scale, offsetY + player.y*scale, scale, scale);
+}
+
+document.addEventListener('keydown', e => {
+    if (e.key === 'ArrowUp' || e.key === 'w') move('N');
+    if (e.key === 'ArrowDown' || e.key === 's') move('S');
+    if (e.key === 'ArrowRight' || e.key === 'd') move('E');
+    if (e.key === 'ArrowLeft' || e.key === 'a') move('W');
+});
+
+async function saveGame() {
+    if (!sessionId) return;
+    await fetch('/api/save', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({session_id: sessionId})
+    });
+    log("Game Saved!");
+}
+</script>
+</body>
+</html>

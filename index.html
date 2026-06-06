@@ -1,0 +1,541 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <meta http-equiv="Pragma" content="no-cache">
+  <meta http-equiv="Expires" content="0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Dungeon Explorer</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { background: #111; color: #0f0; font-family: 'Courier New', monospace; }
+
+    /* CRT scanline overlay */
+    body::after {
+      content: ''; pointer-events: none; position: fixed; inset: 0; z-index: 9999;
+      background: repeating-linear-gradient(0deg, transparent, transparent 2px, rgba(0,0,0,0.15) 2px, rgba(0,0,0,0.15) 4px);
+    }
+
+    /* ── START SCREEN ── */
+    #start-screen {
+      position: fixed; inset: 0; z-index: 100;
+      background: #0a0a0a;
+      display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 20px;
+    }
+    #start-screen h1 {
+      color: #fa0; font-size: 42px; letter-spacing: 8px;
+      text-shadow: 0 0 20px #f80, 0 0 40px #a40;
+    }
+    #start-screen .sub { color: #555; font-size: 13px; letter-spacing: 3px; }
+    #start-screen input {
+      background: #1a1a1a; border: 1px solid #555; color: #fff;
+      padding: 10px 14px; font-family: inherit; font-size: 14px;
+      width: 240px; border-radius: 3px; text-align: center;
+    }
+    #start-screen input:focus { outline: none; border-color: #fa0; }
+    .start-btn {
+      background: #1c1000; color: #fa0; border: 1px solid #fa0;
+      padding: 12px 32px; font-family: inherit; font-size: 15px;
+      cursor: pointer; letter-spacing: 2px; border-radius: 3px;
+      transition: background 0.2s;
+    }
+    .start-btn:hover { background: #2e1a00; }
+    .start-btn.secondary {
+      background: #111; color: #666; border-color: #444; font-size: 13px; padding: 8px 20px;
+    }
+    .start-btn.secondary:hover { background: #1e1e1e; color: #999; }
+    #start-error { color: #f44; font-size: 12px; min-height: 16px; }
+    #saves-panel {
+      display: none; border: 1px solid #333; background: #0d0d0d;
+      max-height: 180px; overflow-y: auto; width: 300px;
+    }
+    .save-row {
+      padding: 8px 12px; border-bottom: 1px solid #222;
+      cursor: pointer; font-size: 12px;
+    }
+    .save-row:hover { background: #1a1a1a; }
+    .save-row span { color: #555; font-size: 11px; }
+
+    /* ── GAME LAYOUT ── */
+    #game-screen {
+      display: none;
+      width: 100vw; height: 100vh;
+      flex-direction: row;
+    }
+    #canvas-area {
+      flex: 1; display: flex; align-items: center; justify-content: center;
+      background: #050505;
+    }
+    canvas#gc { display: block; border: 2px solid #2a2a2a; }
+
+    /* ── UI PANEL ── */
+    #ui {
+      width: 220px; background: #0c0c0c; border-left: 2px solid #1e1e1e;
+      display: flex; flex-direction: column; gap: 0; overflow-y: auto;
+    }
+    .panel { padding: 10px 12px; border-bottom: 1px solid #1a1a1a; font-size: 12px; }
+    .panel-title { color: #fa0; font-size: 10px; letter-spacing: 2px; margin-bottom: 6px; }
+    .bar-bg { height: 6px; background: #1e1e1e; border-radius: 2px; margin-top: 5px; }
+    .bar-fill { height: 100%; border-radius: 2px; transition: width 0.3s; }
+    #hp-fill    { background: #cc3333; }
+    #torch-fill { background: #fa0; }
+    #stat-score, #stat-floor, #stat-turns { color: #aaa; }
+
+    #inv-list, #quest-list { list-style: none; margin-top: 4px; }
+    #inv-list li, #quest-list li { padding: 2px 0; color: #aaa; font-size: 11px; }
+    #quest-list li.done { color: #3a5a3a; text-decoration: line-through; }
+
+    canvas#minimap { width: 100%; height: 110px; display: block; background: #000; }
+
+    #log-box {
+      flex: 1; overflow-y: auto; padding: 6px 8px;
+      font-size: 11px; min-height: 80px; background: #050505;
+    }
+    .log-line { padding: 1px 0; color: #666; }
+    .log-line.good { color: #4c4; }
+    .log-line.bad  { color: #c44; }
+    .log-line.warn { color: #ca4; }
+
+    #dpad {
+      display: grid; grid-template: repeat(3, 40px) / repeat(3, 40px);
+      gap: 3px; padding: 10px; justify-content: center;
+    }
+    #dpad button {
+      background: #1a1a1a; color: #888; border: 1px solid #333;
+      font-size: 16px; cursor: pointer; border-radius: 3px;
+    }
+    #dpad button:hover { background: #2a2a2a; color: #fa0; }
+    #dpad .center { background: #0d0d0d; border-color: #1a1a1a; cursor: default; }
+
+    #action-btns { display: flex; gap: 6px; padding: 0 10px 10px; }
+    #action-btns button {
+      flex: 1; background: #1a1a1a; color: #666; border: 1px solid #2a2a2a;
+      padding: 6px; font-family: inherit; font-size: 11px; cursor: pointer; border-radius: 2px;
+    }
+    #action-btns button:hover { background: #252525; color: #aaa; }
+
+    /* ── GAME OVER ── */
+    #gameover-screen {
+      display: none; position: fixed; inset: 0; z-index: 200;
+      background: rgba(0,0,0,0.95);
+      flex-direction: column; align-items: center; justify-content: center; gap: 20px;
+    }
+    #gameover-screen h1 { color: #fa0; font-size: 48px; letter-spacing: 6px; text-shadow: 0 0 30px #f60; }
+    #gameover-screen .score-line { color: #aaa; font-size: 18px; }
+    #gameover-screen button {
+      background: #1c1000; color: #fa0; border: 1px solid #fa0;
+      padding: 10px 28px; font-family: inherit; font-size: 14px;
+      cursor: pointer; border-radius: 3px; letter-spacing: 1px;
+    }
+    #gameover-screen button:hover { background: #2e1a00; }
+  </style>
+</head>
+<body>
+
+<!-- START SCREEN -->
+<div id="start-screen" style="display:flex;position:fixed;inset:0;z-index:100;background:#0a0a0a;flex-direction:column;align-items:center;justify-content:center;gap:20px;">
+  <h1>DUNGEON EXPLORER</h1>
+  <div class="sub">NON-EUCLIDEAN EDITION</div>
+  <input id="seed-input" type="text" placeholder="Enter seed (optional)">
+  <button class="start-btn" id="btn-new-game">NEW GAME</button>
+  <button class="start-btn secondary" id="btn-show-load">LOAD GAME</button>
+  <div id="start-error"></div>
+  <div id="saves-panel"></div>
+</div>
+
+<!-- GAME SCREEN -->
+<div id="game-screen" style="display:none;">
+  <div id="canvas-area">
+    <canvas id="gc" width="640" height="480"></canvas>
+  </div>
+  <div id="ui">
+    <div class="panel">
+      <div class="panel-title">HP</div>
+      <span id="hp-val">100</span> / <span id="hp-max">100</span>
+      <div class="bar-bg"><div class="bar-fill" id="hp-fill" style="width:100%"></div></div>
+    </div>
+    <div class="panel">
+      <div class="panel-title">TORCH</div>
+      <span id="torch-val">100%</span>
+      <div class="bar-bg"><div class="bar-fill" id="torch-fill" style="width:100%"></div></div>
+    </div>
+    <div class="panel">
+      <div class="panel-title">STATS</div>
+      Score: <span id="stat-score">0</span><br>
+      Floor: <span id="stat-floor">1</span><br>
+      Turns: <span id="stat-turns">0</span>
+    </div>
+    <div class="panel">
+      <div class="panel-title">INVENTORY</div>
+      <ul id="inv-list"><li style="color:#333">— empty —</li></ul>
+    </div>
+    <div class="panel">
+      <div class="panel-title">QUESTS</div>
+      <ul id="quest-list"></ul>
+    </div>
+    <canvas id="minimap"></canvas>
+    <div id="log-box"></div>
+    <div id="dpad">
+      <div></div>
+      <button onclick="move('N')">▲</button>
+      <div></div>
+      <button onclick="move('W')">◀</button>
+      <div class="center"></div>
+      <button onclick="move('E')">▶</button>
+      <div></div>
+      <button onclick="move('S')">▼</button>
+      <div></div>
+    </div>
+    <div id="action-btns">
+      <button onclick="saveGame()">SAVE</button>
+      <button onclick="quitToMenu()">QUIT</button>
+    </div>
+  </div>
+</div>
+
+<!-- GAME OVER -->
+<div id="gameover-screen" style="display:none;">
+  <h1 id="go-title">YOU DIED</h1>
+  <div class="score-line" id="go-score"></div>
+  <button onclick="quitToMenu()">MAIN MENU</button>
+</div>
+
+<script>
+// ─── State ───────────────────────────────────────────────
+const gc  = document.getElementById('gc');
+const ctx = gc.getContext('2d');
+const mm  = document.getElementById('minimap');
+const mmx = mm.getContext('2d');
+const TS  = 28;
+
+let sid      = null;
+let G        = null;  // current sanitized state
+let vis      = {};    // accumulated visible tiles: "x,y" -> tile char
+let busy     = false;
+
+// ─── Screen switching ─────────────────────────────────────
+function showGame() {
+  document.getElementById('start-screen').style.display    = 'none';
+  document.getElementById('gameover-screen').style.display = 'none';
+  document.getElementById('game-screen').style.display     = 'flex';
+}
+function showStart() {
+  document.getElementById('game-screen').style.display     = 'none';
+  document.getElementById('gameover-screen').style.display = 'none';
+  document.getElementById('start-screen').style.display    = 'flex';
+}
+function showGameOver(state) {
+  document.getElementById('go-title').textContent =
+    state.game_won ? '🏆  ESCAPED!' : '💀  YOU DIED';
+  document.getElementById('go-score').textContent =
+    'Score: ' + state.player.score + '   |   Turns: ' + state.player.turns;
+  document.getElementById('gameover-screen').style.display = 'flex';
+}
+function quitToMenu() { showStart(); }
+
+// ─── New Game ─────────────────────────────────────────────
+document.getElementById('btn-new-game').onclick = async function() {
+  const errEl = document.getElementById('start-error');
+  const btn   = this;
+  errEl.textContent = '';
+  btn.textContent   = 'Starting…';
+  btn.disabled      = true;
+
+  try {
+    const seed = document.getElementById('seed-input').value.trim();
+    const res  = await fetch('/api/new_game', {
+      method:  'POST',
+      headers: {'Content-Type': 'application/json'},
+      body:    JSON.stringify({seed: seed || null})
+    });
+    const data = await res.json();
+    if (!res.ok || data.error) throw new Error(data.error || 'HTTP ' + res.status);
+
+    sid = data.session_id;
+    G   = data.state;
+    vis = Object.assign({}, G.visible_tiles || {});
+
+    showGame();
+    render();
+    addLog('Welcome! Seed: ' + data.seed, 'good');
+    (G.messages || []).forEach(m => addLog(m));
+  } catch(e) {
+    errEl.textContent = '⚠ ' + e.message;
+  } finally {
+    btn.textContent = 'NEW GAME';
+    btn.disabled    = false;
+  }
+};
+
+// ─── Load Game ────────────────────────────────────────────
+document.getElementById('btn-show-load').onclick = async function() {
+  const panel = document.getElementById('saves-panel');
+  if (panel.style.display === 'block') { panel.style.display = 'none'; return; }
+  panel.innerHTML = '<div class="save-row">Loading…</div>';
+  panel.style.display = 'block';
+  try {
+    const res  = await fetch('/api/saves');
+    const list = await res.json();
+    panel.innerHTML = list.length
+      ? list.map(s =>
+          '<div class="save-row" data-id="' + s.id + '">' +
+          'Save #' + s.id + ' — Score ' + s.score + ' | Turns ' + s.turns +
+          '<br><span>' + s.created_at + '</span></div>'
+        ).join('')
+      : '<div class="save-row" style="color:#444">No saves found.</div>';
+    panel.querySelectorAll('[data-id]').forEach(el => {
+      el.onclick = () => loadSave(el.dataset.id);
+    });
+  } catch(e) {
+    panel.innerHTML = '<div class="save-row" style="color:#c44">Error loading saves</div>';
+  }
+};
+
+async function loadSave(id) {
+  try {
+    const res  = await fetch('/api/load/' + id);
+    const data = await res.json();
+    if (data.error) throw new Error(data.error);
+    sid = data.session_id;
+    G   = data.state;
+    vis = Object.assign({}, G.visible_tiles || {});
+    showGame();
+    render();
+    addLog('Game loaded.', 'good');
+  } catch(e) {
+    document.getElementById('start-error').textContent = '⚠ ' + e.message;
+  }
+}
+
+// ─── Movement ─────────────────────────────────────────────
+async function move(dir) {
+  if (!sid || busy || !G) return;
+  if (G.game_over || G.game_won) return;
+  busy = true;
+  try {
+    const res  = await fetch('/api/move', {
+      method:  'POST',
+      headers: {'Content-Type': 'application/json'},
+      body:    JSON.stringify({session_id: sid, direction: dir})
+    });
+    const data = await res.json();
+    if (!data.state) return;
+    G = data.state;
+    Object.assign(vis, G.visible_tiles || {});
+    render();
+    if (data.message) addLog(data.message);
+    (G.messages || []).forEach(m => addLog(m));
+    if (G.game_over || G.game_won) showGameOver(G);
+  } catch(e) {
+    addLog('Error: ' + e.message, 'bad');
+  } finally {
+    busy = false;
+  }
+}
+
+document.addEventListener('keydown', e => {
+  const k = {ArrowUp:'N',w:'N',W:'N',ArrowDown:'S',s:'S',S:'S',
+             ArrowRight:'E',d:'E',D:'E',ArrowLeft:'W',a:'W',A:'W'};
+  if (k[e.key]) { e.preventDefault(); move(k[e.key]); }
+});
+
+// ─── Save ─────────────────────────────────────────────────
+async function saveGame() {
+  if (!sid) return;
+  try {
+    const res  = await fetch('/api/save', {
+      method:  'POST',
+      headers: {'Content-Type': 'application/json'},
+      body:    JSON.stringify({session_id: sid})
+    });
+    const data = await res.json();
+    addLog(data.message || data.error, data.error ? 'bad' : 'good');
+  } catch(e) {
+    addLog('Save failed: ' + e.message, 'bad');
+  }
+}
+
+// ─── Log ──────────────────────────────────────────────────
+function addLog(msg, cls) {
+  if (!msg) return;
+  if (!cls) {
+    cls = /died|hp|-\d|trap|attack|locked/i.test(msg) ? 'bad'
+        : /picked|gold|key|quest|escaped|\+\d/i.test(msg) ? 'good'
+        : /torch|warp|portal/i.test(msg) ? 'warn' : '';
+  }
+  const box = document.getElementById('log-box');
+  const el  = document.createElement('div');
+  el.className = 'log-line ' + cls;
+  el.textContent = '> ' + msg;
+  box.insertBefore(el, box.firstChild);
+  while (box.children.length > 60) box.removeChild(box.lastChild);
+}
+
+// ─── Render ───────────────────────────────────────────────
+function render() {
+  if (!G || !G.player) return;
+  const p = G.player;
+
+  // Stats
+  const hpPct = Math.max(0, p.hp / p.max_hp * 100);
+  document.getElementById('hp-val').textContent   = Math.max(0, p.hp);
+  document.getElementById('hp-max').textContent   = p.max_hp;
+  document.getElementById('hp-fill').style.width  = hpPct + '%';
+  document.getElementById('torch-val').textContent = Math.floor(p.torch_fuel) + '%';
+  document.getElementById('torch-fill').style.width = p.torch_fuel + '%';
+  document.getElementById('stat-score').textContent = p.score;
+  document.getElementById('stat-floor').textContent = p.floor + 1;
+  document.getElementById('stat-turns').textContent = p.turns;
+
+  document.getElementById('inv-list').innerHTML =
+    p.inventory && p.inventory.length
+      ? p.inventory.map(i => '<li>' + i + '</li>').join('')
+      : '<li style="color:#333">— empty —</li>';
+
+  document.getElementById('quest-list').innerHTML =
+    (p.quests || []).map(q =>
+      '<li class="' + (q.completed ? 'done' : '') + '">' +
+      (q.completed ? '✓ ' : '○ ') + q.target + ' ×' + q.count + '</li>'
+    ).join('');
+
+  // Canvas
+  renderCanvas(p);
+  renderMinimap(p);
+}
+
+function renderCanvas(p) {
+  const W = gc.width, H = gc.height;
+  ctx.fillStyle = '#080808';
+  ctx.fillRect(0, 0, W, H);
+
+  // Camera: keep player centered
+  const camX = Math.round(p.x * TS - W / 2 + TS / 2);
+  const camY = Math.round(p.y * TS - H / 2 + TS / 2);
+  ctx.save();
+  ctx.translate(-camX, -camY);
+
+  const torchR = 3 + p.torch_fuel / 100 * 7;  // 3..10 tiles
+
+  // Draw tiles
+  for (const key in vis) {
+    const comma = key.indexOf(',');
+    const tx = parseInt(key), ty = parseInt(key.slice(comma + 1));
+    const tile = vis[key];
+    const dx = tx - p.x, dy = ty - p.y;
+    const dist = Math.sqrt(dx*dx + dy*dy);
+    const lit  = dist <= torchR;
+    const seen = dist <= torchR + 4;  // recently seen, draw dimly
+
+    if (!seen) continue;
+
+    const px = tx * TS, py = ty * TS;
+    const bright = lit ? 1.0 : Math.max(0.15, 1 - (dist - torchR) / 5);
+    ctx.globalAlpha = bright;
+
+    // Tile background
+    if (tile === '#') {
+      ctx.fillStyle = lit ? '#4a4540' : '#2a2826';
+      ctx.fillRect(px, py, TS, TS);
+      ctx.fillStyle = lit ? '#686460' : '#3a3836';
+      ctx.fillRect(px+1, py+1, TS-2, TS-2);
+    } else {
+      // Floor
+      ctx.fillStyle = lit ? '#1e1c18' : '#141210';
+      ctx.fillRect(px, py, TS, TS);
+
+      // Tile contents
+      if (tile === 'E') {
+        ctx.fillStyle = '#004400'; ctx.fillRect(px+1,py+1,TS-2,TS-2);
+        ctx.fillStyle = '#00ff44'; ctx.font = 'bold 11px monospace';
+        ctx.fillText('EXIT', px+2, py+TS-5);
+      } else if (tile === 'P') {
+        ctx.strokeStyle = '#cc55ff'; ctx.lineWidth = 1.5;
+        for (let r = 3; r < TS/2; r+=4) {
+          ctx.beginPath(); ctx.arc(px+TS/2,py+TS/2,r,0,Math.PI*2); ctx.stroke();
+        }
+      } else if (tile === 'S') {
+        ctx.fillStyle = '#003344'; ctx.fillRect(px+2,py+2,TS-4,TS-4);
+        ctx.fillStyle = '#00bbdd'; ctx.font = '9px monospace'; ctx.fillText('SAVE',px+2,py+TS-4);
+      } else if (tile === '$') {
+        ctx.fillStyle = '#ccaa00';
+        ctx.beginPath(); ctx.arc(px+TS/2,py+TS/2,5,0,Math.PI*2); ctx.fill();
+        ctx.fillStyle = '#ffdd44'; ctx.font = 'bold 9px monospace'; ctx.fillText('$',px+TS/2-4,py+TS/2+4);
+      } else if (tile === 'KR') {
+        ctx.fillStyle = '#cc2222';
+        ctx.fillRect(px+10,py+5,8,16);
+        ctx.beginPath(); ctx.arc(px+14,py+8,5,0,Math.PI*2); ctx.fill();
+      } else if (tile === 'KB') {
+        ctx.fillStyle = '#2255cc';
+        ctx.fillRect(px+10,py+5,8,16);
+        ctx.beginPath(); ctx.arc(px+14,py+8,5,0,Math.PI*2); ctx.fill();
+      } else if (tile === 'O') {
+        ctx.fillStyle = '#cc6600'; ctx.fillRect(px+8,py+9,12,11);
+        ctx.fillStyle = '#ffaa00'; ctx.fillRect(px+11,py+5,5,6);
+      } else if (tile === 'B') {
+        ctx.fillStyle = '#555555';
+        ctx.beginPath(); ctx.arc(px+TS/2,py+TS/2+2,8,0,Math.PI*2); ctx.fill();
+      } else if (tile === '^') {
+        ctx.fillStyle = '#992200';
+        ctx.beginPath(); ctx.moveTo(px+TS/2,py+3); ctx.lineTo(px+TS-3,py+TS-3); ctx.lineTo(px+3,py+TS-3); ctx.closePath(); ctx.fill();
+        ctx.fillStyle = '#ff4400'; ctx.lineWidth=1; ctx.stroke();
+      } else if (typeof tile === 'string' && tile[0] === 'D') {
+        const rc = tile[1]==='R';
+        ctx.fillStyle = rc ? '#441111' : '#111144'; ctx.fillRect(px,py+5,TS,TS-10);
+        ctx.fillStyle = rc ? '#ff5555' : '#5577ff'; ctx.font='bold 12px monospace';
+        ctx.fillText(rc?'R':'B', px+TS/2-5, py+TS/2+5);
+      }
+    }
+  }
+
+  ctx.globalAlpha = 1.0;
+
+  // Entities
+  (G.entities || []).forEach(e => {
+    const key = e.x + ',' + e.y;
+    if (!vis[key]) return;
+    const dist = Math.sqrt((e.x-p.x)**2+(e.y-p.y)**2);
+    if (dist > torchR + 1) return;
+    ctx.globalAlpha = Math.min(1, 1.2 - dist/torchR * 0.4);
+    const col = e.type==='SLIME'?'#00cc44':e.type==='SKELETON'?'#ccccaa':'#8866ff';
+    ctx.fillStyle = col;
+    ctx.beginPath(); ctx.arc(e.x*TS+TS/2, e.y*TS+TS/2, 10, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#000'; ctx.font = 'bold 9px monospace';
+    ctx.fillText(e.type[0], e.x*TS+TS/2-3, e.y*TS+TS/2+4);
+  });
+
+  ctx.globalAlpha = 1.0;
+
+  // Player
+  ctx.fillStyle = '#ffffff';
+  ctx.beginPath(); ctx.arc(p.x*TS+TS/2, p.y*TS+TS/2, 11, 0, Math.PI*2); ctx.fill();
+  ctx.strokeStyle = '#fa0'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.fillStyle = '#111'; ctx.font = 'bold 11px monospace';
+  ctx.fillText('@', p.x*TS+TS/2-5, p.y*TS+TS/2+4);
+
+  ctx.restore();
+}
+
+function renderMinimap(player) {
+  const W = mm.width  = mm.offsetWidth || 218;
+  const H = mm.height = 110;
+  mmx.fillStyle = '#000'; mmx.fillRect(0,0,W,H);
+  const meta = G.floor_meta;
+  if (!meta) return;
+  const sc   = Math.min(W/meta.width, H/meta.height);
+  const ox   = (W - meta.width*sc)/2;
+  const oy   = (H - meta.height*sc)/2;
+  for (const key in vis) {
+    const comma = key.indexOf(',');
+    const x = parseInt(key), y = parseInt(key.slice(comma+1));
+    const t = vis[key];
+    mmx.fillStyle = t==='#' ? '#333' : t==='E' ? '#0f0' : t==='P' ? '#a4f' : t==='S' ? '#0af' : '#666';
+    mmx.fillRect(ox+x*sc, oy+y*sc, Math.max(1,sc), Math.max(1,sc));
+  }
+  mmx.fillStyle = '#fa0';
+  mmx.fillRect(ox+player.x*sc-1, oy+player.y*sc-1, Math.max(2,sc+1), Math.max(2,sc+1));
+}
+</script>
+</body>
+</html>
