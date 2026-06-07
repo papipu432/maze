@@ -4,6 +4,7 @@ import json
 import time
 import heapq
 import base64
+import math
 from collections import deque
 from flask import Flask, render_template, request, jsonify
 from flask_sqlalchemy import SQLAlchemy
@@ -45,6 +46,13 @@ class LeaderboardEntry(db.Model):
     score      = db.Column(db.Integer, default=0)
     turns      = db.Column(db.Integer, default=0)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+class CustomMap(db.Model):
+    id         = db.Column(db.Integer, primary_key=True)
+    name       = db.Column(db.String(100), nullable=False, unique=True)
+    floors     = db.Column(db.Text, nullable=False)  # JSON array of 2D grids
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 # ---------------------------------------------------------------------------
 # Session store with TTL eviction
@@ -560,6 +568,10 @@ class MazeGenerator:
                 room_type = 'SAVE'
             elif r_rand < 0.35:
                 room_type = 'ENEMY_SPAWN'
+            elif r_rand < 0.40:
+                room_type = 'TRAP_ROOM'
+            elif r_rand < 0.45 and floor_idx < self.floors - 1:
+                room_type = 'PORTAL_ROOM'
             else:
                 room_type = 'STANDARD'
 
@@ -660,6 +672,7 @@ def generate_entities(maze_data, rng=None):
     entities = []
     for f_idx, floor in enumerate(maze_data['floors']):
         for room in floor['rooms']:
+            # Spawn enemies
             if room['type'] == 'ENEMY_SPAWN' or rng.random() < 0.3:
                 etype = rng.choice(['SLIME', 'SKELETON', 'GHOST'])
                 entities.append({
@@ -670,6 +683,31 @@ def generate_entities(maze_data, rng=None):
                     'y':     room['y'] + 2,
                     'hp':    20 if etype == 'SLIME' else 40,
                     'state': 'IDLE',
+                })
+            # Spawn traps
+            if room['type'] == 'TRAP_ROOM' or rng.random() < 0.15:
+                entities.append({
+                    'id':    f"trap_{f_idx}_{len(entities)}",
+                    'type':  'TRAP',
+                    'floor': f_idx,
+                    'x':     room['x'] + room['w']//2,
+                    'y':     room['y'] + room['h']//2,
+                    'damage': 15,
+                    'triggered': False,
+                })
+            # Spawn portals (special rooms)
+            if room['type'] == 'PORTAL_ROOM' and f_idx < len(maze_data['floors']) - 1:
+                target_floor = f_idx + 1
+                target_room = maze_data['floors'][target_floor]['rooms'][0]
+                entities.append({
+                    'id':    f"portal_{f_idx}_{len(entities)}",
+                    'type':  'PORTAL',
+                    'floor': f_idx,
+                    'x':     room['x'] + room['w']//2,
+                    'y':     room['y'] + room['h']//2,
+                    'target_floor': target_floor,
+                    'target_x': target_room['x'] + 2,
+                    'target_y': target_room['y'] + 2,
                 })
     return entities
 
@@ -771,24 +809,31 @@ def sanitize_state(state, full=False):
     floor_data = state['maze']['floors'][p_floor]
     grid = floor_data['grid']
 
-    # Only send revealed tiles as a sparse dict
-    visible = {}
+    # Build a grid with only revealed tiles visible, others as '#'
+    width = floor_data['width']
+    height = floor_data['height']
+    visible_grid = [['#'] * width for _ in range(height)]
     for key in floor_fog:
         x_str, y_str = key.split(',')
         x, y = int(x_str), int(y_str)
-        if 0 <= y < floor_data['height'] and 0 <= x < floor_data['width']:
-            visible[key] = grid[y][x]
+        if 0 <= y < height and 0 <= x < width:
+            visible_grid[y][x] = grid[y][x]
+
+    # Include minimal maze structure for rendering
+    maze_view = {
+        'floors': [{
+            'width': floor_data['width'],
+            'height': floor_data['height'],
+            'grid': visible_grid,
+            'rooms': floor_data['rooms'],
+        }]
+    }
 
     return {
+        'maze':     maze_view,
         'player':   player,
         'entities': [e for e in state['entities'] if e['floor'] == p_floor],
         'messages': state['messages'],
-        'floor_meta': {
-            'width':  floor_data['width'],
-            'height': floor_data['height'],
-            'rooms':  floor_data['rooms'],
-        },
-        'visible_tiles': visible,
         'game_over': state.get('game_over', False),
         'game_won':  state.get('game_won', False),
     }
@@ -804,6 +849,10 @@ def index():
     resp.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
     resp.headers['Pragma'] = 'no-cache'
     return resp
+
+@app.route('/editor')
+def editor_page():
+    return render_template('editor.html')
 
 
 @app.route('/api/new_game', methods=['POST'])
@@ -837,6 +886,7 @@ def new_game():
             'turns':     0,
             'quests':    maze_data['quests'],
             'history':   [],
+            'angle':     0.0,  # Player facing angle in radians (0 = East)
         },
         'entities':    entities,
         'fog':         {},
@@ -861,6 +911,7 @@ def move():
     data       = request.json or {}
     session_id = data.get('session_id')
     direction  = data.get('direction')   # N S E W
+    rotate     = data.get('rotate')      # 'left' or 'right' for turning
 
     state = game_sessions.get(session_id)
     if state is None:
@@ -875,10 +926,22 @@ def move():
     floor_data = maze['floors'][floor_idx]
     grid      = floor_data['grid']
 
-    dx, dy = {'N': (0, -1), 'S': (0, 1), 'E': (1, 0), 'W': (-1, 0)}.get(direction, (0, 0))
-    new_x, new_y = player['x'] + dx, player['y'] + dy
+    # Handle rotation (for 3D view)
     msg = ''
     turn_processed = False
+    
+    if rotate:
+        if rotate == 'left':
+            player['angle'] -= math.pi / 8  # 22.5 degrees
+        elif rotate == 'right':
+            player['angle'] += math.pi / 8
+        # Normalize angle to [0, 2π)
+        player['angle'] = player['angle'] % (2 * math.pi)
+        msg = f"Facing {player['angle']:.2f} rad"
+        turn_processed = True
+    else:
+        dx, dy = {'N': (0, -1), 'S': (0, 1), 'E': (1, 0), 'W': (-1, 0)}.get(direction, (0, 0))
+        new_x, new_y = player['x'] + dx, player['y'] + dy
 
     # Bounds check
     if not (0 <= new_y < floor_data['height'] and 0 <= new_x < floor_data['width']):
@@ -1081,6 +1144,49 @@ def submit_score():
     db.session.add(entry)
     db.session.commit()
     return jsonify({'ok': True})
+
+
+# ---------------------------------------------------------------------------
+# Editor API Routes
+# ---------------------------------------------------------------------------
+
+@app.route('/api/editor/save', methods=['POST'])
+def editor_save_map():
+    data = request.json or {}
+    name = data.get('name', '').strip()
+    floors_data = data.get('data', [])
+    
+    if not name:
+        return jsonify({'error': 'Name required'}), 400
+    if not floors_data:
+        return jsonify({'error': 'No floor data'}), 400
+    
+    existing = CustomMap.query.filter_by(name=name).first()
+    if existing:
+        existing.floors = json.dumps(floors_data)
+        db.session.commit()
+        return jsonify({'message': 'Map updated', 'id': existing.id})
+    else:
+        new_map = CustomMap(name=name, floors=json.dumps(floors_data))
+        db.session.add(new_map)
+        db.session.commit()
+        return jsonify({'message': 'Map saved', 'id': new_map.id}), 201
+
+
+@app.route('/api/editor/load', methods=['GET'])
+def editor_load_map():
+    name = request.args.get('name', '')
+    if not name:
+        return jsonify({'error': 'Name required'}), 400
+    
+    custom_map = CustomMap.query.filter_by(name=name).first()
+    if not custom_map:
+        return jsonify({'error': 'Not found'}), 404
+    
+    return jsonify({
+        'name': custom_map.name,
+        'data': json.loads(custom_map.floors)
+    })
 
 
 if __name__ == '__main__':
